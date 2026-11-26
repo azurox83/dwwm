@@ -1,0 +1,108 @@
+# =====================================================================
+# Lumière - environnement complet en une commande :
+#     cp .env.example .env      (puis modifier les mots de passe)
+#     docker compose up -d --build
+#     -> site : http://localhost:8080
+#
+# 4 conteneurs, 1 seule application back-end (monolithe) :
+#   web   : Nginx + build React, reverse proxy /api -> api
+#   api   : Node.js / Express / TypeScript
+#   mysql : données métier (relationnel)
+#   mongo : journal d'audit (documents)
+# Les bases ne sont publiées que sur 127.0.0.1 pour MySQL Workbench
+# et MongoDB Compass : elles ne sont pas exposées sur le réseau.
+# =====================================================================
+name: lumiere
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?à définir dans .env}
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?à définir dans .env}
+      MYSQL_BACKUP_PASSWORD: ${MYSQL_BACKUP_PASSWORD:?à définir dans .env}
+      MYSQL_READONLY_PASSWORD: ${MYSQL_READONLY_PASSWORD:?à définir dans .env}
+      TZ: UTC
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # Scripts exécutés au PREMIER démarrage uniquement (volume vide), par ordre alphabétique.
+      - ./database/mysql/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./docker/mysql/02-users.sh:/docker-entrypoint-initdb.d/02-users.sh:ro
+      - ./database/mysql/03-seed.sql:/docker-entrypoint-initdb.d/03-seed.sql:ro
+    ports:
+      - "127.0.0.1:3306:3306"
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -ulumiere_app -p\"$$MYSQL_APP_PASSWORD\" -e 'SELECT 1 FROM lumiere.photo LIMIT 1' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?à définir dans .env}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?à définir dans .env}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+    volumes:
+      - mongo-data:/data/db
+      - ./docker/mongo/01-init.js:/docker-entrypoint-initdb.d/01-init.js:ro
+    ports:
+      - "127.0.0.1:27017:27017"
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet -u lumiere_logs -p \"$$MONGO_APP_PASSWORD\" --authenticationDatabase lumiere_logs --eval 'db.adminCommand(\"ping\").ok' | grep -q 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: lumiere
+      MYSQL_USER: lumiere_app
+      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD}
+      MONGO_URI: mongodb://lumiere_logs:${MONGO_APP_PASSWORD}@mongo:27017/lumiere_logs?authSource=lumiere_logs
+      MONGO_DB: lumiere_logs
+      JWT_SECRET: ${JWT_SECRET:?à définir dans .env}
+      JWT_EXPIRES_IN_MINUTES: ${JWT_EXPIRES_IN_MINUTES:-120}
+      CORS_ORIGIN: http://localhost:${WEB_PORT:-8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-5}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-180}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    networks: [backend, frontend]
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [frontend]
+
+# Deux réseaux : le conteneur web ne peut pas joindre directement les bases.
+networks:
+  backend:
+  frontend:
+
+# Volumes nommés : les données survivent à "docker compose down".
+volumes:
+  mysql-data:
+  mongo-data:

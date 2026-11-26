@@ -1,0 +1,43 @@
+# Pile de test isolée pour les tests d'intégration de l'API.
+# Les données sont en mémoire (tmpfs) : rien n'est conservé à l'arrêt,
+# et la base de développement n'est jamais touchée.
+#   docker compose -f docker-compose.test.yml up -d --wait
+#   cd api && npm run test:integration
+#   docker compose -f docker-compose.test.yml down
+name: lumiere-test
+
+services:
+  mysql-test:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root_test_pw
+      MYSQL_APP_PASSWORD: app_test_pw
+      MYSQL_BACKUP_PASSWORD: backup_test_pw
+      MYSQL_READONLY_PASSWORD: readonly_test_pw
+    ports: ["3307:3306"]
+    tmpfs: [/var/lib/mysql]
+    volumes:
+      - ./database/mysql/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./docker/mysql/02-users.sh:/docker-entrypoint-initdb.d/02-users.sh:ro
+      - ./database/mysql/03-seed.sql:/docker-entrypoint-initdb.d/03-seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -ulumiere_app -papp_test_pw -e 'SELECT 1 FROM lumiere.photo LIMIT 1'"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  mongo-test:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: root_test_pw
+      MONGO_APP_PASSWORD: mongo_test_pw
+    ports: ["27018:27017"]
+    tmpfs: [/data/db]
+    volumes:
+      - ./docker/mongo/01-init.js:/docker-entrypoint-initdb.d/01-init.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "lumiere_logs", "-p", "mongo_test_pw", "--authenticationDatabase", "lumiere_logs", "--eval", "db.adminCommand('ping')"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
